@@ -1,0 +1,19 @@
+services:
+  m3u-dlna:
+    build: .
+    container_name: m3u-dlna
+    network_mode: host
+    environment:
+      # HTTP-порт на хосте. SSDP по-прежнему использует UDP 1900.
+      PORT: "${DLNA_PORT:-8080}"
+      # LOCAL_IP: "192.168.1.10"
+      # DLNA_NAME: "Радио и подкасты"
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test: ["CMD", "python", "/app/healthcheck.py"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped

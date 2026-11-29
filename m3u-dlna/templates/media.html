@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Радио и подкасты · DLNA</title>
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: #16181d; color: #eef0f4; font: 16px system-ui, sans-serif; }
+  main { max-width: 920px; margin: auto; padding: 16px; }
+  h1 { font-size: 1.45rem; }
+  h2 { font-size: 1.05rem; margin: 0 0 12px; }
+  .panel { margin: 0 0 12px; padding: 12px; background: #23262e; border-radius: 12px; }
+  summary { cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
+  .controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  details form, #rss-result, .playlist-actions { margin-top: 12px; }
+  input, select, button, .button { max-width: 100%; font: inherit; color: inherit; }
+  input:not([type=checkbox]), select { min-width: 0; border: 1px solid #51586a; background: #191c23; padding: 8px; border-radius: 8px; }
+  input[type=url], input[type=file], input[type=search], select#renderers { flex: 1 1 210px; }
+  input[type=search] { width: 100%; }
+  input[type=number] { width: 5em; }
+  button, .button { border: 0; border-radius: 8px; padding: 9px 12px; background: #3b4355; color: white; cursor: pointer; text-decoration: none; }
+  .primary { background: #255baf; }
+  .danger { color: #ffbbb5; }
+  button:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 2px solid #89b8ff; outline-offset: 3px; }
+  #msg { word-break: break-word; min-height: 1.5em; color: #a9efb9; }
+  #msg.error { color: #ffaaa5; }
+  ol, ul { margin: 10px 0 0; padding: 0; list-style: none; }
+  .row { display: flex; align-items: center; gap: 8px; padding: 8px; margin-bottom: 6px; border-radius: 8px; background: #2e323c; }
+  .playlist { margin-top: 8px; padding: 10px; border: 1px solid #414755; border-radius: 8px; }
+  .playlist-count { font-weight: 400; color: #bec6d5; }
+  .label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  small { display: block; color: #bec6d5; }
+  audio { width: 100%; margin-top: 8px; }
+  #diag { white-space: pre-wrap; overflow-wrap: anywhere; margin: 10px 0 0; padding: 10px; border-radius: 8px; background: #191c23; color: #c9d2e2; font-size: 13px; }
+  @media (max-width: 540px) { .row { flex-wrap: wrap; } .label { flex-basis: 100%; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Радио и подкасты · DLNA</h1>
+  <details class="panel" id="m3u-panel" open>
+    <summary>Импорт M3U / M3U8</summary>
+    <form id="m3u" class="controls" enctype="multipart/form-data">
+      <input type="file" name="file" accept=".m3u,.m3u8" multiple aria-label="Файлы плейлистов">
+      <input type="url" name="url" placeholder="Ссылка на плейлист" aria-label="Ссылка на плейлист">
+      <button type="submit" class="primary">Импортировать</button>
+    </form>
+  </details>
+  <details class="panel" id="rss-panel" open>
+    <summary>Подкасты из RSS</summary>
+    <form id="rss" class="controls">
+      <input type="url" name="url" placeholder="https://…/feed.xml" aria-label="Ссылка на RSS-ленту" required>
+      <select name="sort" aria-label="Сортировка"><option value="desc">Сначала новые</option><option value="asc">Сначала старые</option></select>
+      <label>Лимит <input type="number" name="limit" min="0" max="500" value="50" title="0 — все доступные, до 500"></label>
+      <button type="submit" class="primary">Загрузить ленту</button>
+    </form>
+    <div id="rss-result" hidden>
+      <p id="rss-title"></p>
+      <div class="controls">
+        <a id="download" class="button" download="podcasts.m3u">Скачать M3U</a>
+        <button id="copy" type="button">Скопировать ссылку на M3U</button>
+        <button id="import" type="button" class="primary">Добавить в DLNA</button>
+      </div>
+      <ol id="episodes"></ol>
+    </div>
+  </details>
+  <section class="panel" aria-labelledby="device-title">
+    <h2 id="device-title">Воспроизведение</h2>
+    <div class="controls">
+      <button id="discover" type="button">Найти DLNA-устройства</button>
+      <select id="renderers" aria-label="DLNA-устройство" disabled><option value="">Устройство не выбрано</option></select>
+      <button id="diagnose" type="button">Диагностика</button>
+      <button id="stop" type="button">Стоп DLNA</button>
+    </div>
+    <pre id="diag" hidden></pre>
+    <audio id="player" controls preload="none" hidden></audio>
+  </section>
+  <p id="msg" role="status" aria-live="polite"></p>
+  <section class="panel" aria-labelledby="catalog-title">
+    <h2 id="catalog-title">Плейлисты DLNA <span id="count"></span></h2>
+    <input id="filter" type="search" placeholder="Поиск по плейлистам и записям" aria-label="Поиск по каталогу">
+    <div id="catalog"></div>
+  </section>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const expanded = new Map();
+const playlistKinds = {m3u: 'M3U', rss: 'RSS', legacy: 'Ранее импортированные'};
+let catalog = [];
+let rssSelection = null;
+let rssRevision = 0;
+let catalogRevision = 0;
+
+function status(text, error = false) {
+  $('msg').textContent = text;
+  $('msg').classList.toggle('error', error);
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, options);
+  const data = await response.json().catch(() => null);
+  if (!response.ok || data === null) throw new Error(data?.error || `HTTP ${response.status}`);
+  return data;
+}
+
+function post(path, data) {
+  return api(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)});
+}
+
+async function run(button, fn) {
+  button.disabled = true;
+  try { await fn(); }
+  catch (error) { status(error.message, true); }
+  finally { button.disabled = false; }
+}
+
+function button(title, click, css = '') {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = title;
+  b.className = css;
+  b.onclick = () => run(b, click);
+  return b;
+}
+
+function row(title, subtitle) {
+  const li = document.createElement('li');
+  const label = document.createElement('div');
+  li.className = 'row';
+  label.className = 'label';
+  label.textContent = title;
+  if (subtitle) {
+    const details = document.createElement('small');
+    details.textContent = subtitle;
+    label.append(details);
+  }
+  li.append(label);
+  return li;
+}
+
+async function listen(item) {
+  const player = $('player');
+  player.hidden = false;
+  player.src = `/stream/${encodeURIComponent(item.id)}`;
+  await player.play();
+}
+
+async function send(item) {
+  const control_url = $('renderers').value;
+  if (!control_url) throw new Error('Найдите и выберите DLNA-устройство');
+  await post('/api/play', {station_id: item.id, control_url});
+  status(`Отправлено на DLNA: ${item.name}`);
+}
+
+function itemRow(item) {
+  const li = row(item.name, [item.kind === 'podcast' ? 'Подкаст' : 'Радио', item.group].filter(Boolean).join(' · '));
+  li.append(button('Слушать', () => listen(item)), button('На DLNA', () => send(item)), button('Удалить', async () => {
+    if (!confirm(`Удалить «${item.name}» из этого плейлиста?`)) return;
+    await api(`/api/stations/${encodeURIComponent(item.id)}`, {method: 'DELETE'});
+    await loadCatalog();
+    status(`Удалено: ${item.name}`);
+  }, 'danger'));
+  return li;
+}
+
+function playlistPanel(playlist, items, searching, initiallyOpen) {
+  const details = document.createElement('details');
+  details.className = 'playlist';
+  details.open = searching || (expanded.get(playlist.id) ?? initiallyOpen);
+  const summary = document.createElement('summary');
+  summary.textContent = playlist.title;
+  const count = document.createElement('span');
+  count.className = 'playlist-count';
+  const size = items.length === playlist.items.length ? items.length : `${items.length} из ${playlist.items.length}`;
+  count.textContent = ` · ${playlistKinds[playlist.kind] || ''} · ${size}`;
+  summary.append(count);
+  const list = document.createElement('ul');
+  const actions = document.createElement('div');
+  actions.className = 'playlist-actions';
+  actions.append(button('Удалить плейлист', async () => {
+    if (!confirm(`Удалить плейлист «${playlist.title}» со всеми его записями?`)) return;
+    await api(`/api/playlists/${encodeURIComponent(playlist.id)}`, {method: 'DELETE'});
+    await loadCatalog();
+    status(`Плейлист «${playlist.title}» удалён`);
+  }, 'danger'));
+  details.append(summary, list, actions);
+  function fill() {
+    if (!list.hasChildNodes()) {
+      const fragment = document.createDocumentFragment();
+      for (const item of items) fragment.append(itemRow(item));
+      list.append(fragment);
+    }
+  }
+  if (details.open) fill();
+  details.addEventListener('toggle', () => {
+    if (!details.isConnected) return;
+    if (!searching) expanded.set(playlist.id, details.open);
+    if (details.open) fill();
+  });
+  return details;
+}
+
+function renderCatalog() {
+  const normalize = value => value.toLocaleLowerCase('ru');
+  const query = normalize($('filter').value.trim());
+  const content = document.createDocumentFragment();
+  let shown = 0;
+  for (const playlist of catalog) {
+    const items = !query || normalize(playlist.title).includes(query) ? playlist.items :
+      playlist.items.filter(item => normalize(`${item.name} ${item.group || ''}`).includes(query));
+    if (!items.length) continue;
+    content.append(playlistPanel(playlist, items, Boolean(query), shown === 0 && catalog.length === 1));
+    shown++;
+  }
+  if (!shown) {
+    const empty = document.createElement('p');
+    empty.textContent = catalog.length ? 'Ничего не найдено' : 'Плейлистов пока нет';
+    content.append(empty);
+  }
+  $('catalog').replaceChildren(content);
+  $('count').textContent = query ? `(${shown} из ${catalog.length})` : `(${catalog.length})`;
+}
+
+async function loadCatalog() {
+  const revision = ++catalogRevision;
+  const playlists = await api('/api/playlists');
+  if (revision !== catalogRevision) return;
+  catalog = playlists;
+  const ids = new Set(playlists.map(playlist => playlist.id));
+  for (const id of expanded.keys()) if (!ids.has(id)) expanded.delete(id);
+  renderCatalog();
+}
+
+function showDevices(devices) {
+  const select = $('renderers');
+  select.replaceChildren(new Option(devices.length ? 'Выберите устройство' : 'Устройства не найдены', ''),
+                         ...devices.map(device => new Option(device.name, device.control_url)));
+  select.disabled = !devices.length;
+}
+
+function diagnosticsReport(info) {
+  const lines = [
+    `Интерфейсы: ${info.interfaces.length ? info.interfaces.join(', ') : 'не найдены'}`,
+    `M-SEARCH отправлено: ${info.sent}`,
+    `Ответов SSDP: ${info.responses}`,
+    `Устройств с AVTransport: ${info.devices.length}`,
+    `Ожидание ответа: ${info.wait} с`,
+  ];
+  if (info.errors.length) lines.push('Ошибки:', ...info.errors.map(error => `· ${error}`));
+  if (!info.responses) {
+    lines.push('', 'Устройства не ответили на M-SEARCH. Проверьте:',
+      '· контейнер запущен с network_mode: host (полноценно — только Docker Engine на Linux);',
+      '· брандмауэр и роутер не блокируют UDP 1900 и multicast;',
+      '· нет изоляции клиентов (AP isolation) в Wi-Fi;',
+      '· DLNA-устройство включено и в той же подсети;',
+      '· если интерфейсов несколько — задайте LOCAL_IP или увеличьте DLNA_SEARCH_SECONDS.');
+  }
+  return lines.join('\n');
+}
+
+$('filter').oninput = renderCatalog;
+$('m3u').onsubmit = event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const data = new FormData(form);
+  if (!data.get('url')?.trim() && !data.getAll('file').some(file => file.name)) {
+    return status('Выберите файлы или укажите ссылку на M3U', true);
+  }
+  return run(event.submitter || form.querySelector('button'), async () => {
+    const result = await api('/api/upload', {method: 'POST', body: data});
+    form.reset();
+    await loadCatalog();
+    status(`Импортировано плейлистов: ${result.playlists}. Новых записей: ${result.added}.`);
+  });
+};
+
+function clearRss() {
+  rssRevision++;
+  rssSelection = null;
+  $('rss-result').hidden = true;
+}
+
+$('rss').oninput = clearRss;
+$('rss').onsubmit = event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const params = Object.fromEntries(new FormData(form));
+  const query = new URLSearchParams(params);
+  clearRss();
+  const revision = rssRevision;
+  return run(event.submitter || form.querySelector('button'), async () => {
+    status('Загрузка RSS…');
+    const result = await api(`/api/entries?${query}&force=1`);
+    if (revision !== rssRevision) return;
+    rssSelection = params;
+    $('rss-title').textContent = `${result.title} — показано ${result.entries.length} из ${result.total}`;
+    $('download').hidden = $('copy').hidden = $('import').hidden = !result.entries.length;
+    $('download').href = `/playlist.m3u?${query}`;
+    $('episodes').replaceChildren(...result.entries.map(item => {
+      const date = item.date ? new Date(item.date).toLocaleDateString('ru-RU') : '';
+      const duration = item.duration ? `${Math.floor(item.duration / 60)}:${String(item.duration % 60).padStart(2, '0')}` : '';
+      return row(item.title, [date, duration].filter(Boolean).join(' · '));
+    }));
+    $('rss-result').hidden = false;
+    status(result.entries.length ? 'Лента загружена' : 'В ленте нет аудиоэпизодов');
+  });
+};
+
+$('copy').onclick = async () => {
+  if (!rssSelection) return;
+  try {
+    await navigator.clipboard.writeText($('download').href);
+    status('Ссылка скопирована');
+  } catch { window.prompt('Скопируйте ссылку на M3U:', $('download').href); }
+};
+$('import').onclick = () => run($('import'), async () => {
+  if (!rssSelection) return;
+  const {added, total} = await post('/api/rss/import', rssSelection);
+  await loadCatalog();
+  status(`Добавлено выпусков: ${added}. Всего записей: ${total}.`);
+});
+$('discover').onclick = () => run($('discover'), async () => {
+  status('Поиск DLNA-устройств…');
+  const devices = await api('/api/renderers');
+  showDevices(devices);
+  if (devices.length) status(`Найдено устройств: ${devices.length}`);
+  else status('Устройства не найдены. Нажмите «Диагностика» для подробностей.', true);
+});
+$('diagnose').onclick = () => run($('diagnose'), async () => {
+  status('Диагностика SSDP…');
+  const info = await api('/api/ssdp/diagnostics');
+  showDevices(info.devices);
+  $('diag').textContent = diagnosticsReport(info);
+  $('diag').hidden = false;
+  status(info.devices.length ? `Найдено устройств: ${info.devices.length}` : 'Устройства не найдены', !info.devices.length);
+});
+$('stop').onclick = () => run($('stop'), async () => {
+  const control_url = $('renderers').value;
+  if (!control_url) throw new Error('DLNA-устройство не выбрано');
+  await post('/api/stop', {control_url});
+  status('Воспроизведение на DLNA остановлено');
+});
+loadCatalog().catch(error => status(error.message, true));
+</script>
+</body>
+</html>
